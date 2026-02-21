@@ -1,0 +1,5 @@
+./results
+./StreamVLN_Video_qwen_1_5_r2r_rxr_envdrop_scalevln_v1_3
+./checkpoints
+./wandb
+./CLIP
