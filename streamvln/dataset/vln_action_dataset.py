@@ -777,11 +777,15 @@ class VLNActionDataset(Dataset):
         
         data_dict = preprocess([interleave_sources], self.tokenizer, True)
 
+        # action_labels: GT action ids for this segment (for action head); use 4 as pad index
+        action_labels = torch.tensor(actions, dtype=torch.long)
+
         return data_dict["input_ids"][0], \
             data_dict["labels"][0], \
             images, \
             torch.tensor(time_ids), \
-            self.task
+            self.task, \
+            action_labels
 
 def pad_tensors(tensors, lens=None, max_len=None, pad=0):
     """B x [T, ...]"""
@@ -801,10 +805,23 @@ def pad_tensors(tensors, lens=None, max_len=None, pad=0):
         output.data[i, :l, ...] = t.data
     return output
 
+# Pad value for action_labels: 4 so CrossEntropyLoss(ignore_index=4) ignores padded positions
+ACTION_LABEL_PAD_IDX = 4
+
+
 def collate_fn(batch, tokenizer):
-    input_ids_batch, labels_batch, image_batch, time_ids_batch, task_type_batch = zip(*batch)
-    input_ids_batch = pad_sequence(input_ids_batch, batch_first=True, padding_value=tokenizer.pad_token_id)
-    labels_batch = pad_sequence(labels_batch, batch_first=True, padding_value=IGNORE_INDEX)
+    # Support both 5-tuple (other datasets) and 6-tuple (VLNActionDataset with action_labels)
+    cols = list(zip(*batch))
+    input_ids_batch = pad_sequence(cols[0], batch_first=True, padding_value=tokenizer.pad_token_id)
+    labels_batch = pad_sequence(cols[1], batch_first=True, padding_value=IGNORE_INDEX)
+    image_batch = list(cols[2])
+    time_ids_batch = cols[3]
+    task_type_batch = cols[4]
+    
+    if len(cols) >= 6:
+        action_labels_batch = pad_sequence(cols[5], batch_first=True, padding_value=ACTION_LABEL_PAD_IDX)
+    else:
+        action_labels_batch = None
     
     input_ids_batch = input_ids_batch[:, :tokenizer.model_max_length]
     labels_batch = labels_batch[:, :tokenizer.model_max_length]
@@ -817,9 +834,12 @@ def collate_fn(batch, tokenizer):
     
     image_batch = pad_tensors(image_batch, img_lens)
     
-    return {'images': image_batch, 
-            'time_ids': time_ids_batch, 
-            'attention_mask': attention_mask, 
-            'input_ids': input_ids_batch, 
-            'labels': labels_batch, 
-            'task_type': task_type_batch}
+    out = {'images': image_batch, 
+           'time_ids': time_ids_batch, 
+           'attention_mask': attention_mask, 
+           'input_ids': input_ids_batch, 
+           'labels': labels_batch, 
+           'task_type': task_type_batch}
+    if action_labels_batch is not None:
+        out['action_labels'] = action_labels_batch
+    return out

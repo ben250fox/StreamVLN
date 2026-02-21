@@ -244,6 +244,7 @@ class VLNEvaluator:
                 action_seq = []
                 past_key_values = None
                 output_ids = None
+                use_action_head_infer = getattr(self.model, "use_action_head", False)
                 while not env.episode_over:
                     self.model.eval()
                     time_ids.append(step_id)
@@ -288,7 +289,7 @@ class VLNEvaluator:
                         vis_frames.append(frame)
                     # import ipdb; ipdb.set_trace()
                     if len(action_seq) == 0:
-                        if output_ids is None:
+                        if output_ids is None or use_action_head_infer:
                             sources = copy.deepcopy(self.conversation)
                             sources[0]["value"] = sources[0]["value"].replace(' Where should you go next to stay on track?', f' Please devise an action sequence to follow the instruction which may include turning left or right by a certain degree, moving forward by a certain distance or stopping once the task is complete.')
                             if step_id != 0 :
@@ -302,7 +303,7 @@ class VLNEvaluator:
                             add_system = False
                             
                         input_ids, conversations = self.preprocess_qwen([sources], self.tokenizer, True, add_system=add_system)
-                        if output_ids is not None:
+                        if output_ids is not None and (not use_action_head_infer):
                             input_ids = torch.cat([output_ids,input_ids.to(output_ids.device)], dim=1)
 
                         images = rgb_list[-1:]
@@ -329,16 +330,51 @@ class VLNEvaluator:
                             if key in ['images', 'depths', 'poses', 'intrinsics']:
                                 input_dict[key] = input_dict[key].to(torch.bfloat16)
                         
-                        outputs = self.model.generate(**input_dict, do_sample=False, num_beams=1, max_new_tokens=10000, use_cache=True, return_dict_in_generate=True, past_key_values=past_key_values)
-                        
-                        output_ids = outputs.sequences
-                        past_key_values = outputs.past_key_values
-                        llm_outputs = self.tokenizer.batch_decode(output_ids, skip_special_tokens=False)[0].strip()
-                        print(llm_outputs, flush=True)
-                        action_seq = self.parse_actions(llm_outputs)
-                        print('actions', action_seq, flush=True)
-                        if len(action_seq) == 0: ## if generated llm without Specific values
-                            action_seq = [0]
+                        if use_action_head_infer:
+                            # Inference path matches training decomposition:
+                            # kv_cache -> action_head predicts K actions -> action embeddings -> LLM final action logits.
+                            kv_outputs = self.model(
+                                input_ids=input_dict["inputs"],
+                                images=input_dict["images"],
+                                depths=input_dict["depths"],
+                                poses=input_dict["poses"],
+                                intrinsics=input_dict["intrinsics"],
+                                time_ids=input_dict["time_ids"],
+                                task_type=input_dict["task_type"],
+                                use_cache=True,
+                                return_dict=True,
+                            )
+                            past_key_values = kv_outputs.past_key_values
+                            _, head_action_logits = self.model.action_head(past_key_values)
+                            head_action_ids = self.model.action_head.select_actions(head_action_logits)
+                            action_embeds = self.model.action_head.encode_actions(head_action_ids)
+                            final_outputs = self.model.get_model()(
+                                inputs_embeds=action_embeds,
+                                past_key_values=past_key_values,
+                                use_cache=True,
+                                return_dict=True,
+                            )
+                            final_hidden = final_outputs.last_hidden_state[:, -self.num_future_steps :, :]
+                            final_action_logits = self.model.action_output_proj(final_hidden)
+                            action_seq = torch.argmax(final_action_logits, dim=-1)[0].detach().cpu().tolist()
+                            if 0 in action_seq:
+                                action_seq = action_seq[: action_seq.index(0) + 1]
+                            if len(action_seq) == 0:
+                                action_seq = [0]
+                            output_ids = None
+                            past_key_values = final_outputs.past_key_values
+                            print('actions(action_head)', action_seq, flush=True)
+                        else:
+                            outputs = self.model.generate(**input_dict, do_sample=False, num_beams=1, max_new_tokens=10000, use_cache=False, return_dict_in_generate=True, past_key_values=past_key_values)
+                            
+                            output_ids = outputs.sequences
+                            past_key_values = outputs.past_key_values
+                            llm_outputs = self.tokenizer.batch_decode(output_ids, skip_special_tokens=False)[0].strip()
+                            print(llm_outputs, flush=True)
+                            action_seq = self.parse_actions(llm_outputs)
+                            print('actions', action_seq, flush=True)
+                            if len(action_seq) == 0: ## if generated llm without Specific values
+                                action_seq = [0]
                     action = action_seq.pop(0)
                     
                     observations = env.step(action)
@@ -490,7 +526,7 @@ def eval():
     global local_rank
     parser = argparse.ArgumentParser()
     parser.add_argument("--local_rank", default=0, type=int, help="node rank")
-    parser.add_argument("--model_path", type=str, default="")
+    parser.add_argument("--model_path", type=str, default="/home/yajunwang/projects/StreamVLN/StreamVLN_Video_qwen_1_5_r2r_rxr_envdrop_scalevln_v1_3")
     parser.add_argument("--habitat_config_path", type=str, default='config/vln_r2r.yaml')
     parser.add_argument("--eval_split", type=str, default='val_unseen')
     parser.add_argument("--output_path", type=str, default='./results/val_unseen/streamvln')
@@ -523,10 +559,11 @@ def eval():
     config = transformers.AutoConfig.from_pretrained(args.model_path)
     model = StreamVLNForCausalLM.from_pretrained(
                 args.model_path,
+                device_map="cuda", 
                 attn_implementation="flash_attention_2",
                 torch_dtype=torch.bfloat16,
                 config=config,
-                low_cpu_mem_usage=False,
+                low_cpu_mem_usage=True,
                 )
     model.model.num_history = args.num_history
     model.requires_grad_(False)

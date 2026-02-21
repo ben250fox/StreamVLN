@@ -11,6 +11,8 @@ from llava.model.language_model.llava_qwen import LlavaQwenModel
 from llava.model.llava_arch import LlavaMetaForCausalLM
 from utils.utils import IGNORE_INDEX, IMAGE_TOKEN_INDEX, MEMORY_TOKEN_INDEX
 
+from streamvln.model.action_head import ActionHead, ACTION_VOCAB_SIZE, ACTION_PAD_IDX
+
 class StreamVLNModel(LlavaQwenModel):
     def __init__(
         self,
@@ -43,6 +45,31 @@ class StreamVLNForCausalLM(Qwen2ForCausalLM, LlavaMetaForCausalLM):
         self.model = StreamVLNModel(config, **kwargs)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+
+        # Optional: action head outputs embedding -> feed to LLM -> LLM hidden state -> action logits
+        self.use_action_head = getattr(config, "use_action_head", False)
+        self.action_loss_weight = getattr(config, "action_loss_weight", 0.5)
+        self.num_future_steps = getattr(config, "num_future_steps", 1)
+        if self.use_action_head:
+            num_kv_heads = getattr(config, "num_key_value_heads", config.num_attention_heads)
+            head_dim = config.hidden_size // config.num_attention_heads
+            self.action_head = ActionHead(
+                llm_hidden_size=config.hidden_size,
+                llm_num_kv_heads=num_kv_heads,
+                llm_head_dim=head_dim,
+                num_future_steps=self.num_future_steps,
+                action_hidden_size=getattr(config, "action_hidden_size", 256),
+                num_decoder_layers=getattr(config, "action_num_decoder_layers", 1),
+                num_heads=getattr(config, "action_num_heads", 8),
+                dropout=getattr(config, "action_dropout", 0.1),
+            )
+            # 最终动作：action embedding + 之前输入 -> LLM -> hidden -> action logits
+            self.action_output_proj = nn.Linear(config.hidden_size, ACTION_VOCAB_SIZE)
+            self.action_recon_weight = getattr(config, "action_recon_weight", 0.5)
+        else:
+            self.action_head = None
+            self.action_output_proj = None
+            self.action_recon_weight = 0.0
 
         # Initialize weights and apply final processing
         self.post_init()
@@ -314,6 +341,7 @@ class StreamVLNForCausalLM(Qwen2ForCausalLM, LlavaMetaForCausalLM):
         input_ids_ = input_ids
         time_ids = kwargs.get("time_ids", None)
         task_ids = kwargs.get("task_type", None)
+        action_labels = kwargs.pop("action_labels", None)
         if inputs_embeds is None:
             (
                 input_ids,
@@ -337,18 +365,76 @@ class StreamVLNForCausalLM(Qwen2ForCausalLM, LlavaMetaForCausalLM):
                 task_ids
             )
     
-        return super().forward(
+        use_cache_for_action = self.use_action_head and (action_labels is not None)
+        actual_use_cache = use_cache if not use_cache_for_action else True
+
+        outputs = super().forward(
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
             past_key_values=past_key_values,
             inputs_embeds=inputs_embeds,
             labels=labels,
-            use_cache=use_cache,
+            use_cache=actual_use_cache,
             output_attentions=output_attentions,
             output_hidden_states=output_hidden_states,
             return_dict=return_dict
         )
+
+        # Action branch: KV -> ActionHead predicts K actions -> action encoder -> LLM final K actions
+        if self.use_action_head and action_labels is not None and outputs.past_key_values is not None:
+            loss_fct = nn.CrossEntropyLoss(ignore_index=ACTION_PAD_IDX)
+            past_kv = outputs.past_key_values
+
+            # Normalize targets to (B, K), where K = num_future_steps.
+            if action_labels.dim() == 1:
+                action_target = action_labels.unsqueeze(1)
+            else:
+                action_target = action_labels
+            if action_target.size(1) < self.num_future_steps:
+                pad_len = self.num_future_steps - action_target.size(1)
+                pad = action_target.new_full((action_target.size(0), pad_len), ACTION_PAD_IDX)
+                action_target = torch.cat([action_target, pad], dim=1)
+            else:
+                action_target = action_target[:, : self.num_future_steps]
+
+            # 1) Reconstruction loss from ActionHead predicted K-step actions.
+            _, head_action_logits = self.action_head(past_kv)  # (B, K, 4)
+            recon_loss = loss_fct(
+                head_action_logits.reshape(-1, ACTION_VOCAB_SIZE),
+                action_target.reshape(-1),
+            )
+
+            # 2) Encode head-predicted actions and let LLM output final K-step actions.
+            head_action_ids = self.action_head.select_actions(head_action_logits)  # (B, K)
+            action_embeds_for_llm = self.action_head.encode_actions(action_target)  # (B, K, hidden_size)
+            next_outputs = self.model(
+                inputs_embeds=action_embeds_for_llm,
+                past_key_values=past_kv,
+                use_cache=True,
+                return_dict=True,
+            )
+            final_hidden = next_outputs.last_hidden_state[:, -self.num_future_steps :, :]  # (B, K, hidden_size)
+            final_action_logits = self.action_output_proj(final_hidden)  # (B, K, 4)
+            final_loss = loss_fct(
+                final_action_logits.reshape(-1, ACTION_VOCAB_SIZE),
+                action_target.reshape(-1),
+            )
+
+            action_loss = self.action_recon_weight * recon_loss + final_loss
+            if outputs.loss is not None:
+                merged_loss = outputs.loss + self.action_loss_weight * action_loss
+            else:
+                merged_loss = self.action_loss_weight * action_loss
+            outputs = CausalLMOutputWithPast(
+                loss=merged_loss,
+                logits=outputs.logits,
+                past_key_values=outputs.past_key_values,
+                hidden_states=outputs.hidden_states,
+                attentions=outputs.attentions,
+            )
+
+        return outputs
     
     @torch.no_grad()
     def generate(

@@ -8,7 +8,7 @@ export HF_HOME=/HF/Home/
 MASTER_ADDR=`scontrol show hostname $SLURM_JOB_NODELIST | head -n1`
 MASTER_PORT=$((RANDOM % 101 + 20001))
 
-VIDEO_FOLDER="data/trajectory_data/R2R","data/trajectory_data/RxR","data/dagger_data/R2R","data/dagger_data/RxR","data/dagger_data/EnvDrop"
+VIDEO_FOLDER="/VLN_data/data/trajectory_data/R2R","/VLN_data/data/trajectory_data/RxR"
 MMC4_VIDEO_FOLDER="data/co-training_data/MMC4-core/images"
 SCANQA_VIDEO_FOLDER="data/co-training_data/ScanNet"
 QA_VIDEO_FOLDER="data/co-training_data/LLaVA-Video-178K"

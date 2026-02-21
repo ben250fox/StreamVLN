@@ -8,7 +8,6 @@ antlr4-python3-runtime==4.9.3
 anyio==4.9.0
 async-timeout==5.0.1
 attrs==25.3.0
-av==14.4.0
 backports-datetime-fromisoformat==2.0.3
 bitsandbytes==0.41.0
 boto3==1.34.69
@@ -16,7 +15,6 @@ botocore==1.34.162
 certifi==2025.6.15
 charset-normalizer==3.4.2
 click==8.1.8
-clip @ git+https://github.com/openai/CLIP.git@dcba3cb2e2827b402d2701e7e1c7d9fed8a20ef1
 coloredlogs==15.0.1
 contourpy==1.3.0
 cycler==0.12.1
@@ -134,7 +132,6 @@ timm==1.0.15
 tokenizers==0.20.3
 tomli==2.2.1
 torch==2.1.2
-torch-scatter==2.1.2
 torchvision==0.16.2
 tqdm==4.67.1
 transformers==4.45.1

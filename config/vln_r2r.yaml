@@ -54,5 +54,5 @@ habitat:
   dataset:
     type: R2RVLN-v1
     split: val_seen
-    scenes_dir: data/scene_datasets/
-    data_path: data/datasets/r2r/{split}/{split}.json.gz
+    scenes_dir: /data/VLN_data/data/scene_datasets/
+    data_path: /data/VLN_data/data/datasets/r2r/{split}/{split}.json.gz

@@ -63,6 +63,15 @@ class ModelArguments:
     add_faster_video: Optional[bool] = field(default=False)
     faster_token_stride: Optional[int] = field(default=10)
 
+    # Action head: 不改变原输入输出；重建损失 + 基于 embedding 的最终动作损失；训练用真值 embedding，推理用 action_head 输出
+    use_action_head: bool = field(default=False, metadata={"help": "Add action head: recon loss + final action loss; train with GT embedding, infer with action_head embedding."})
+    action_loss_weight: float = field(default=0.5, metadata={"help": "Weight for total action loss (recon + final)."})
+    action_recon_weight: float = field(default=0.5, metadata={"help": "Weight for action reconstruction loss (action_head embedding -> predict action) within action loss."})
+    action_hidden_size: int = field(default=256, metadata={"help": "FFN dim in action head Transformer."})
+    action_num_decoder_layers: int = field(default=1, metadata={"help": "Number of Transformer decoder layers in action head."})
+    action_num_heads: int = field(default=8, metadata={"help": "Number of attention heads in action head."})
+    action_dropout: float = field(default=0.1, metadata={"help": "Dropout in action head."})
+
 
 @dataclass
 class DataArguments:
@@ -86,7 +95,7 @@ class DataArguments:
     scanqa_video_folder: Optional[str] = field(default=None)
     multi_task_training: bool = field(default=False)
 
-    num_future_steps: Optional[int] = field(default=1)
+    num_future_steps: Optional[int] = field(default=1, metadata={"help": "每个 assistant 回合生成多少步动作（训练/测评时一次预测的动作数）。"})
     num_frames: Optional[int] = field(default=32)
     num_history: Optional[int] = field(default=None)
     data_augmentation: Optional[bool] = field(default=False)

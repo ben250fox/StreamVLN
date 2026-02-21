@@ -1482,6 +1482,7 @@ def get_model(model_args, training_args, data_args, bnb_model_from_pretrained_ar
             model_args.mm_spatial_pool_out_channels is not None,
             model_args.mm_spatial_pool_mode is not None,
             model_args.mm_resampler_type is not None,
+            getattr(model_args, "use_action_head", False),
         ]
     ):
         cfg_pretrained = AutoConfig.from_pretrained(model_args.model_name_or_path)
@@ -1524,7 +1525,14 @@ def get_model(model_args, training_args, data_args, bnb_model_from_pretrained_ar
     
     overwrite_config["mm_newline_position"] = model_args.mm_newline_position
     overwrite_config["mm_patch_merge_type"] = model_args.mm_patch_merge_type
-   
+    if getattr(model_args, "use_action_head", False):
+        overwrite_config["use_action_head"] = True
+        overwrite_config["action_loss_weight"] = getattr(model_args, "action_loss_weight", 0.5)
+        overwrite_config["action_recon_weight"] = getattr(model_args, "action_recon_weight", 0.5)
+        overwrite_config["action_hidden_size"] = getattr(model_args, "action_hidden_size", 256)
+        overwrite_config["action_num_decoder_layers"] = getattr(model_args, "action_num_decoder_layers", 1)
+        overwrite_config["action_num_heads"] = getattr(model_args, "action_num_heads", 8)
+        overwrite_config["action_dropout"] = getattr(model_args, "action_dropout", 0.1)
     if overwrite_config:
         assert cfg_pretrained is not None, "cfg_pretrained is None"
 
